@@ -43,7 +43,8 @@ DEVICE_NAME  = os.getenv("DEVICE_NAME", "Junctek KM140F")
 
 POLL_C_INTERVAL = int(os.getenv("POLL_C_INTERVAL", "30"))  # seconds between :C requests
 RECONNECT_DELAY = int(os.getenv("RECONNECT_DELAY", "5"))
-
+# Time of the most recent valid Junctek reading
+last_valid_data = 0.0
 # ---------------------------------------------------------------------------
 logging.basicConfig(
     level=logging.INFO,
@@ -128,6 +129,7 @@ def publish_availability(mq, online: bool):
 # Parsing
 # ---------------------------------------------------------------------------
 def parse_a(fields, mq):
+    global last_valid_data
     if len(fields) < 6:
         return
     try:
@@ -161,6 +163,8 @@ def parse_a(fields, mq):
             "soc":                soc,
             "status":             status,
         }
+        # Refresh watchdog only after a complete, valid :A= reading.
+        last_valid_data = time.monotonic()
         for key, val in data.items():
             mq.publish(state_topic(key), str(val))
 
@@ -199,6 +203,7 @@ def parse_line(line: str, mq):
 # TCP connection loop
 # ---------------------------------------------------------------------------
 def tcp_loop(mq):
+    global last_valid_data
     buf = ""
     last_c_request = 0.0
     sock = None
@@ -210,8 +215,12 @@ def tcp_loop(mq):
             sock.settimeout(15)
             publish_availability(mq, True)
             log.info("Connected.")
+            last_valid_data = time.monotonic()
 
             while True:
+                # Reconnect if the monitor stops supplying valid :A= readings.
+                if time.monotonic() - last_valid_data > 60:
+                    raise TimeoutError("No valid Junctek data for 60 seconds")
                 # Periodically request :C= (energy totals)
                 now = time.time()
                 if now - last_c_request >= POLL_C_INTERVAL:
